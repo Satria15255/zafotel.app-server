@@ -9,6 +9,7 @@ import bookingRoutes from "./routes/bookingRoutes.js";
 import paymentRoutes from "./routes/paymentRoutes.js";
 import informationRoutes from "./routes/informationRoutes.js";
 import checkInRoutes from "./routes/checkInRoutes.js";
+import checkOutRoutes from "./routes/checkOutRoutes.js";
 
 dotenv.config();
 const app = express();
@@ -32,6 +33,7 @@ app.use("/api/bookings", bookingRoutes);
 app.use("/api/payment", paymentRoutes);
 app.use("/api/informations", informationRoutes);
 app.use("/api/check-in", checkInRoutes);
+app.use("/api/check-out", checkOutRoutes);
 
 connectDB();
 

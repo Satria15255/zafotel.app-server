@@ -1,9 +1,9 @@
 import express from "express";
 import { checkInBooking } from "../controller/checkInController.js";
-import { admin } from "../middleware/authMiddleware.js";
+import { protect, admin } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
-router.post("/", checkInBooking, admin);
+router.post("/", protect, admin, checkInBooking);
 
 export default router;
