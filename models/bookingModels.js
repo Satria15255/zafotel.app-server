@@ -4,6 +4,12 @@ const bookingSchema = new mongoose.Schema(
   {
     user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
     room: { type: mongoose.Schema.Types.ObjectId, ref: "Room", required: true },
+    assignedUnits: [
+      {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "RoomUnit",
+      },
+    ],
     bookingCode: {
       type: String,
       unique: true,
@@ -61,6 +67,7 @@ const bookingSchema = new mongoose.Schema(
     paymentProof: {
       type: String, // url screenshot transfer
     },
+
     checkedInAt: Date,
     checkedOutAt: Date,
   },

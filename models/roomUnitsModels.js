@@ -19,6 +19,10 @@ const roomUnitSchema = new mongoose.Schema(
 			enum: ["Ready", "Cleaning", "Maintenance", "Out of Service"],
 			default: "Ready",
 		},
+		allocationVersion: {
+			type: Number,
+			default: 0,
+		},
 
 		notes: {
 			type: String,
@@ -27,11 +31,11 @@ const roomUnitSchema = new mongoose.Schema(
 		},
 
 		isActive: {
-			type: String,
+			type: Boolean,
 			default: true,
 		},
 	},
-	{ timeStamps: true },
+	{ timestamps: true },
 );
 
 roomUnitSchema.index({ room: 1, unitNumber: 1 }, { unique: true });

@@ -1,10 +1,14 @@
+import mongoose from "mongoose";
 import Booking from "../models/bookingModels.js";
 import Room from "../models/roomModels.js";
 import Payment from "../models/paymentModels.js";
 import { generateBookingCode } from "../utils/generateBookingCode.js";
 import { getAvailabilityRoom } from "../services/bookings/availabilityService.js";
+import { allocateRoomUnits } from "../services/bookings/roomAllocationService.js";
 
 export const createBooking = async (req, res) => {
+  const session = await mongoose.startSession();
+
   try {
     const {
       roomId,
@@ -16,117 +20,179 @@ export const createBooking = async (req, res) => {
       phoneNumber,
     } = req.body;
 
-    const room = await Room.findById(roomId);
-    if (!room || !room.isActive) {
-      return res.status(404).json({ message: "Room Not Available" });
+    // 1. Validasi input
+    if (
+      !roomId ||
+      !checkInDate ||
+      !checkOutDate ||
+      !Number.isInteger(unitsBooked) ||
+      unitsBooked < 1 ||
+      !userName ||
+      !phoneNumber
+    ) {
+      return res.status(400).json({
+        message: "Invalid booking data",
+      });
+    }
+
+    if (!["Bank Transfer", "Cash"].includes(paymentMethod)) {
+      return res.status(400).json({
+        message: "Invalid payment method",
+      });
     }
 
     const checkIn = new Date(checkInDate);
     const checkOut = new Date(checkOutDate);
+
+    if (
+      Number.isNaN(checkIn.getTime()) ||
+      Number.isNaN(checkOut.getTime()) ||
+      checkOut <= checkIn
+    ) {
+      return res.status(400).json({
+        message: "Invalid booking dates",
+      });
+    }
+
     const now = new Date();
 
-    // Booking window validation
+    // 2. Booking window validation
     const startOfCheckInDay = new Date(checkIn);
     startOfCheckInDay.setHours(0, 1, 0, 0);
 
     const minBookingTime = new Date(
       startOfCheckInDay.getTime() - 12 * 60 * 60 * 1000,
     );
+
     const maxBookingTime = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
     if (now > minBookingTime) {
-      return res.status(400).json({ message: "Booking to late (H-10 rules)" });
+      return res.status(400).json({
+        message: "Booking too late (H-10 rules)",
+      });
     }
 
     if (checkIn > maxBookingTime) {
-      return res.status(400).json({ message: "Booking exceds H-30 limit" });
+      return res.status(400).json({
+        message: "Booking exceeds H-30 limit",
+      });
     }
 
-    if (checkOut <= checkIn) {
-      return res.status(400).json({ message: "Invalid check-out date" });
-    }
+    // 3. Mulai transaction
+    let responseBooking;
+    let responsePayment;
 
-    // Overlapping check
-    const availability = await getAvailabilityRoom({
-      roomId,
-      checkInDate: checkIn,
-      checkOutDate: checkOut,
+    await session.withTransaction(async () => {
+      const room = await Room.findById(roomId).session(session);
+
+      console.log("TRANSACTION ROOM:", room?._id);
+      console.log("TRANSACTION ACTIVE:", room?.isActive);
+
+      if (!room) {
+        const error = new Error("Room not found");
+        error.statusCode = 404;
+        throw error;
+      }
+
+      if (room.isActive !== true) {
+        const error = new Error("Room is inactive");
+        error.statusCode = 400;
+        throw error;
+      }
+
+      // 4. Allocate physical room units
+      const allocatedUnits = await allocateRoomUnits({
+        roomId: room._id,
+        checkInDate: checkIn,
+        checkOutDate: checkOut,
+        unitsBooked,
+        session,
+      });
+
+      // 5. Generate unique booking code
+      let bookingCode;
+      let isUnique = false;
+
+      while (!isUnique) {
+        bookingCode = generateBookingCode();
+
+        const existing = await Booking.findOne({
+          bookingCode,
+        }).session(session);
+
+        if (!existing) {
+          isUnique = true;
+        }
+      }
+
+      // 6. Calculate booking price
+      const totalNights = Math.ceil(
+        (checkOut - checkIn) / (1000 * 60 * 60 * 24),
+      );
+
+      const totalPrice = room.price * totalNights * unitsBooked;
+
+      let bookingStatus = "Pending";
+      let paymentStatus = "Unpaid";
+      let expiresAt = null;
+
+      if (paymentMethod === "Bank Transfer") {
+        expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+      }
+
+      if (paymentMethod === "Cash") {
+        bookingStatus = "Confirmed";
+      }
+
+      // 7. Save booking with assigned units
+      const newBooking = new Booking({
+        user: req.user._id,
+        room: room._id,
+        bookingCode,
+        userName,
+        phoneNumber,
+        checkInDate: checkIn,
+        checkOutDate: checkOut,
+        totalNights,
+        unitsBooked,
+        assignedUnits: allocatedUnits.map((unit) => unit._id),
+        totalPrice,
+        bookingStatus,
+        paymentMethod,
+        paymentStatus,
+        expiresAt,
+      });
+
+      await newBooking.save({ session });
+
+      // 8. Create payment in the same transaction
+      const newPayment = new Payment({
+        booking: newBooking._id,
+        user: req.user._id,
+        paymentMethod,
+        amount: totalPrice,
+        paymentStatus: "Unpaid",
+      });
+
+      await newPayment.save({ session });
+
+      responseBooking = newBooking;
+      responsePayment = newPayment;
     });
 
-    if (unitsBooked > availability.availableUnits) {
-      return res
-        .status(400)
-        .json({ message: "Room not available for selected dates" });
-    }
-
-    // ❗ Generate unique booking code
-    let bookingCode;
-    let isUnique = false;
-
-    while (!isUnique) {
-      bookingCode = generateBookingCode();
-      const existing = await Booking.findOne({ bookingCode });
-      if (!existing) isUnique = true;
-    }
-
-    const totalNights = Math.ceil((checkOut - checkIn) / (1000 * 60 * 60 * 24));
-
-    const totalPrice = room.price * totalNights * unitsBooked;
-
-    let bookingStatus = "Pending";
-    let paymentStatus = "Unpaid";
-    let expiresAt = null;
-
-    if (paymentMethod === "Bank Transfer") {
-      bookingStatus = "Pending";
-      paymentStatus = "Unpaid";
-      expiresAt = new Date(now.getTime() + 60 * 60 * 1000); // 1 hour
-    }
-
-    if (paymentMethod === "Cash") {
-      bookingStatus = "Confirmed";
-      paymentStatus = "Unpaid";
-    }
-
-    const newBooking = new Booking({
-      user: req.user._id,
-      room: roomId,
-      bookingCode,
-      userName,
-      phoneNumber,
-      checkInDate: checkIn,
-      checkOutDate: checkOut,
-      totalNights,
-      unitsBooked,
-      totalPrice,
-      bookingStatus,
-      paymentMethod,
-      paymentStatus,
-      expiresAt,
-    });
-
-    await newBooking.save();
-
-    const newPayment = new Payment({
-      booking: newBooking._id,
-      user: req.user._id,
-      paymentMethod,
-      amount: totalPrice,
-      paymentStatus: "Unpaid",
-    });
-
-    await newPayment.save();
-
-    res.status(201).json({
+    return res.status(201).json({
       message: "Booking created successfully",
-      booking: newBooking,
-      payment: newPayment,
+      booking: responseBooking,
+      payment: responsePayment,
     });
   } catch (error) {
-    res.status(500).json({
-      message: "Failed to create booking",
-      error: error.message,
+    console.error("[CREATE BOOKING ERROR]", error);
+
+    return res.status(error.statusCode || 500).json({
+      message: error.message || "Failed to create booking",
     });
+  } finally {
+    await session.endSession();
   }
 };
 
